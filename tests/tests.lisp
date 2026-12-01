@@ -411,7 +411,7 @@
     (dolist (destination '("materials/2026/basic/lecture-03-traits-generics-iterators/index.html"
                            "main.pdf" "lesson.md" "docs/annealing.org"
                            "file:///tmp/lesson.md" "custom:target" "javascript:alert(1)"))
-      (let* ((row (first (markdown-render-inline (format nil "[file](~A)" destination) 80)))
+      (let* ((row  (first (markdown-render-inline (format nil "[file](~A)" destination) 80)))
              (link (find-if #'widget-p row)))
         (test-assert (and link (equal (widget-action link) (list ':open-url destination)))
                      "link destinations are preserved without a scheme whitelist")))
