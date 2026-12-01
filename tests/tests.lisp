@@ -365,7 +365,7 @@
 
 (-> test-markdown-links () null)
 (defun test-markdown-links ()
-  "Test link labels, plain rendering, OSC 8 presentation, and unsafe URLs."
+  "Test link destinations, labels, plain rendering, and OSC 8 presentation."
   (dolist (specification '(("**" :strong) ("*" :emphasis)))
     (destructuring-bind (marker role) specification
       (dolist (prefix '("" "1. " "- "))
@@ -384,15 +384,14 @@
                             (find (make-span role " after") row :test #'equal))
                        "surrounding text retains its emphasis on both sides of a link")))
       (dolist (specification
-               '(("[bad](javascript:alert(1))" "[bad](javascript:alert(1))")
-                 ("[broken](https://example.com" "[broken](https://example.com")
+               '(("[broken](https://example.com" "[broken](https://example.com")
                  ("`[code](https://example.com)`" "[code](https://example.com)")))
         (destructuring-bind (source expected) specification
           (let ((row (first (markdown-render-inline
                              (format nil "~A~A~A" marker source marker) 80))))
             (test-assert (and (string= (spans-text row) expected)
                               (not (find-if #'widget-p row)))
-                         "unsafe, incomplete, and code links inside emphasis render literally"))))))
+                         "incomplete and code links inside emphasis render literally"))))))
   (let* ((row  (first (markdown-render-inline "See [docs](https://example.com/x)." 80)))
          (link (find-if #'widget-p row)))
     (test-assert (string= (spans-text row) "See docs.") "markdown links expose only their labels")
@@ -409,9 +408,13 @@
     (test-assert (string= (spans-text (first (markdown-render-inline "`[code](https://example.com)`" 80)))
                           "[code](https://example.com)")
                  "code spans do not create links")
-    (test-assert (string= (spans-text (first (markdown-render-inline "[bad](javascript:alert(1))" 80)))
-                          "[bad](javascript:alert(1))")
-                 "unsafe URL schemes remain visible text")
+    (dolist (destination '("materials/2026/basic/lecture-03-traits-generics-iterators/index.html"
+                           "main.pdf" "lesson.md" "docs/annealing.org"
+                           "file:///tmp/lesson.md" "custom:target" "javascript:alert(1)"))
+      (let* ((row (first (markdown-render-inline (format nil "[file](~A)" destination) 80)))
+             (link (find-if #'widget-p row)))
+        (test-assert (and link (equal (widget-action link) (list ':open-url destination)))
+                     "link destinations are preserved without a scheme whitelist")))
     (test-assert (not (find-if #'widget-p
                                 (first (markdown-render-inline "\\[docs](https://example.com)" 80))))
                  "escaped opening brackets do not create links")
