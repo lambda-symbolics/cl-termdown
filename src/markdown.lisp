@@ -202,8 +202,8 @@ fence close and returns an item. Hooks must be pure, including in previews."
 (defun markdown--link-at (text index)
   "Return the end, label, and destination of a link beginning at INDEX.
 
-Bracket and parenthesis nesting is accepted, with Markdown escapes. Unsafe or
-control-bearing destinations are rejected rather than passed to a terminal."
+Bracket and parenthesis nesting is accepted, with Markdown escapes.
+Destinations containing terminal control characters are rejected."
   (when (and (< index (length text))
              (char= (char text index) #\[)
              (not (markdown--escaped-p text index)))
@@ -248,10 +248,7 @@ control-bearing destinations are rejected rather than passed to a terminal."
                          (not (find-if (lambda (character)
                                          (or (< (char-code character) 32)
                                              (= (char-code character) 127)))
-                                       url))
-                         (or (uiop:string-prefix-p "https://" url)
-                             (uiop:string-prefix-p "http://" url)
-                             (uiop:string-prefix-p "mailto:" url)))
+                                       url)))
                 (values (1+ url-end)
                         (markdown--unescape (subseq text (1+ index) close))
                         url)))))))))
