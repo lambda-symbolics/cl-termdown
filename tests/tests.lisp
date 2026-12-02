@@ -542,22 +542,28 @@
 (defun test-markdown-inline-decoration ()
   "Decorate whole inline items before wrapping without touching fenced source."
   (let* ((word     "abcdefghijklmnopqrstuvwxyz")
-         (url      "https://example.com/@literal")
-         (link     (format nil "[link](~A)" url))
+         (link     "[link](guide.md)")
+         (action   '(:open-url "https://example.com/guide.md"))
          (renderer (markdown-renderer-create
-                    :width 24
+                    :width                 24
+                    :link-destination-function
+                    (lambda (destination) (concatenate 'string "https://example.com/" destination))
                     :inline-decorator
                     (lambda (items)
                       (mapcan (lambda (item)
                                 (let* ((text (termdown:item-text item))
                                        (at   (and (member (termdown:item-role item) '(:plain :strong :heading))
                                                   (search word text))))
-                                  (if at
-                                      (let ((end (+ at (length word))))
-                                        (list (termdown:item-with-text item (subseq text 0 at))
-                                              (make-span ':accent word)
-                                              (termdown:item-with-text item (subseq text end))))
-                                      (list item))))
+                                  (cond
+                                    (at
+                                     (let ((end (+ at (length word))))
+                                       (list (termdown:item-with-text item (subseq text 0 at))
+                                             (make-span ':accent word)
+                                             (termdown:item-with-text item (subseq text end)))))
+                                    ((and (widget-p item) (equal (widget-action item) action))
+                                     (list (termdown:item-with-text item text :role ':accent)))
+                                    (t
+                                     (list item)))))
                               items))
                     :heading-role-function (lambda (role) (if (eq role ':plain) ':heading role))
                     :fence-widget-function (lambda (source label)
@@ -571,10 +577,17 @@
         (test-assert (and (rest runs) (string= (spans-text runs) word))
                      "a decorated word retains its role in every wrapped fragment")))
     (markdown-render-line renderer "")
-    (let ((items (apply #'append (markdown-render-line renderer
-                                                      (format nil "| ~A | `literal` |" link)))))
-      (test-assert (equal (list ':open-url url) (widget-action (find-if #'widget-p items)))
-                   "a table header preserves its Markdown link action")
+    (let* ((line    (format nil "| ~A | `literal` |" link))
+           (preview (nth-value 1 (markdown-render-partial renderer line)))
+           (rows    (markdown-render-line renderer line))
+           (items   (apply #'append rows))
+           (widget  (find-if #'widget-p items)))
+      (test-assert (equalp preview rows)
+                   "preview and committed table rows use the same link destination")
+      (test-assert (and widget (equal (widget-action widget) action)
+                        (eq (termdown:item-role widget) ':accent)
+                        (string= (termdown:item-text widget) "link"))
+                   "the inline decorator can style a label using the transformed action")
       (test-assert (find (make-span ':code "literal") items :test #'equal)
                    "a table header exposes its inline literal as code"))
     (markdown-render-line renderer "```")

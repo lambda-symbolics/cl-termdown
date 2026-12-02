@@ -44,6 +44,9 @@ Call =markdown-render-line= when a newline commits that logical line.
     heading or table cell and returns items with the same concatenated text.
     It runs after block role mapping and before wrapping. Preserve literal
     styles and existing widget actions when restyling prose.
+  - =:link-destination-function= takes a parsed Markdown link destination and
+    returns the string used in the link action. The transformed action is
+    available to =:inline-decorator=.
   - =:fence-widget-function= receives the original source and copy label
     and returns an application item.
 - =markdown-renderer-width=: read its effective row width

@@ -20,6 +20,12 @@
     :reader        markdown-renderer-inline-decorator
     :type          (or null function)
     :documentation "Optional pure function restyling unwrapped inline semantic items.")
+   (link-destination-function
+    :initarg       :link-destination-function
+    :initform      nil
+    :reader        markdown-renderer-link-destination-function
+    :type          (or null function)
+    :documentation "An optional pure function from parsed link destinations to action destinations.")
    (fence-widget-function
     :initarg       :fence-widget-function
     :initform      nil
@@ -93,23 +99,29 @@
 
 (-> markdown-renderer-create
     (&key (:width integer) (:raw-fence-p boolean) (:inline-decorator (option function))
-          (:heading-role-function (option function)) (:fence-widget-function (option function)))
+          (:heading-role-function (option function)) (:fence-widget-function (option function))
+          (:link-destination-function (option function)))
     markdown-renderer)
 (defun markdown-renderer-create (&key (width 80) raw-fence-p inline-decorator
-                                      heading-role-function fence-widget-function)
+                                      heading-role-function fence-widget-function
+                                      link-destination-function)
   "Create a renderer within WIDTH cells with optional presentation hooks.
 HEADING-ROLE-FUNCTION maps heading roles. INLINE-DECORATOR takes a list of
 unwrapped inline spans and widgets after block role mapping and returns items
 with exactly the same concatenated text. This includes headings and table cells,
 but excludes fenced blocks, indentation and table borders. Leave literal spans
 and existing widget actions intact when restyling prose.
+LINK-DESTINATION-FUNCTION takes a parsed link destination string and returns
+the destination string for the link action.
 FENCE-WIDGET-FUNCTION takes the exact original source and displayed label on
 fence close and returns an item. Hooks must be pure, including in previews."
-  (make-instance 'markdown-renderer :width (max 24 width)
-                 :raw-fence-p           raw-fence-p
-                 :inline-decorator      inline-decorator
-                 :heading-role-function heading-role-function
-                 :fence-widget-function fence-widget-function))
+  (make-instance 'markdown-renderer
+                 :width                     (max 24 width)
+                 :raw-fence-p               raw-fence-p
+                 :inline-decorator          inline-decorator
+                 :heading-role-function     heading-role-function
+                 :fence-widget-function     fence-widget-function
+                 :link-destination-function link-destination-function))
 
 (-> markdown--copy-renderer (markdown-renderer) markdown-renderer)
 (defun markdown--copy-renderer (renderer)
@@ -119,6 +131,8 @@ fence close and returns an item. Hooks must be pure, including in previews."
                              :raw-fence-p (markdown-renderer-raw-fence-p renderer)
                              :inline-decorator
                              (markdown-renderer-inline-decorator renderer)
+                             :link-destination-function
+                             (markdown-renderer-link-destination-function renderer)
                              :heading-role-function
                              (markdown-renderer-heading-role-function renderer)
                              :fence-widget-function
@@ -253,12 +267,12 @@ Destinations containing terminal control characters are rejected."
                         (markdown--unescape (subseq text (1+ index) close))
                         url)))))))))
 
-(-> markdown--parse-inline (string) (values string vector))
-(defun markdown--parse-inline (text)
-  "Return TEXT without inline markers plus per-character styles.
+(-> markdown--parse-inline (string &optional (option function)) (values string vector))
+(defun markdown--parse-inline (text &optional link-destination-function)
+  "Return TEXT without inline markers and the style of each visible character.
 
-Recognizes code, links, strong, and emphasis spans. Link destinations are
-retained in style descriptors for the row's widget conversion."
+If LINK-DESTINATION-FUNCTION is supplied, use its return value as the link
+style destination."
   (let ((rendered (make-array (length text) :element-type 'character
                               :adjustable t :fill-pointer 0))
         (styles   (make-array (length text) :adjustable t :fill-pointer 0))
@@ -276,9 +290,12 @@ retained in style descriptors for the row's widget conversion."
              (emit-link ()
                (multiple-value-bind (end label url) (markdown--link-at text index)
                  (when end
-                   (loop for character across label
-                         do (vector-push-extend character rendered)
-                            (vector-push-extend (cons ':link url) styles))
+                   (let ((style (cons ':link (if link-destination-function
+                                                 (the string (funcall link-destination-function url))
+                                                 url))))
+                     (loop for character across label
+                           do (vector-push-extend character rendered)
+                              (vector-push-extend style styles)))
                    (setf index end)
                    t)))
 
@@ -360,7 +377,7 @@ retained in style descriptors for the row's widget conversion."
 (defun markdown--inline-layout (renderer text &optional style-function)
   "Return inline text and character styles after role mapping and decoration."
   (multiple-value-bind (rendered styles)
-      (markdown--parse-inline text)
+      (markdown--parse-inline text (markdown-renderer-link-destination-function renderer))
     (when style-function
       (map-into styles style-function styles))
     (let ((decorate (markdown-renderer-inline-decorator renderer)))
@@ -529,9 +546,11 @@ that compact form even though stricter Markdown dialects require three."
       (markdown--inline-layout
        renderer cell
        (when header-p
-         (let ((decorated-p (not (null (markdown-renderer-inline-decorator renderer)))))
+         (let ((decorate      (markdown-renderer-inline-decorator renderer))
+               (link-function (markdown-renderer-link-destination-function renderer)))
            (lambda (style)
-             (if (and decorated-p (or (eq style ':code) (consp style)))
+             (if (or (and decorate (eq style ':code))
+                     (and (or decorate link-function) (consp style)))
                  style
                  ':strong)))))
     (let ((rows   nil)
