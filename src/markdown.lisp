@@ -8,6 +8,12 @@
     :reader        markdown-renderer-width
     :type          (integer 24)
     :documentation "The total cell budget for one rendered row including indents.")
+   (link-destination-function
+    :initarg       :link-destination-function
+    :initform      nil
+    :reader        markdown-renderer-link-destination-function
+    :type          (or null function)
+    :documentation "An optional pure function from parsed link destinations to action destinations.")
    (raw-fence-p
     :initarg       :raw-fence-p
     :initform      nil
@@ -73,18 +79,27 @@
   (:documentation
    "A line-oriented renderer turning a restrained markdown subset into styled rows."))
 
-(-> markdown-renderer-create (&key (:width integer) (:raw-fence-p boolean)) markdown-renderer)
-(defun markdown-renderer-create (&key (width 80) raw-fence-p)
-  "Create a markdown renderer wrapping rendered rows within WIDTH cells."
-  (make-instance 'markdown-renderer :width (max 24 width)
-                 :raw-fence-p              raw-fence-p))
+(-> markdown-renderer-create
+    (&key (:width integer) (:raw-fence-p boolean) (:link-destination-function (option function)))
+    markdown-renderer)
+(defun markdown-renderer-create (&key (width 80) raw-fence-p link-destination-function)
+  "Create a Markdown renderer that wraps rows within WIDTH cells.
+
+LINK-DESTINATION-FUNCTION is an optional pure function that takes a parsed
+link destination string and returns the destination string for the link action."
+  (make-instance 'markdown-renderer
+                 :width                     (max 24 width)
+                 :raw-fence-p               raw-fence-p
+                 :link-destination-function link-destination-function))
 
 (-> markdown--copy-renderer (markdown-renderer) markdown-renderer)
 (defun markdown--copy-renderer (renderer)
   "Return an independent copy of RENDERER for speculative presentation."
   (let ((copy (make-instance 'markdown-renderer
                              :width       (markdown-renderer-width renderer)
-                             :raw-fence-p (markdown-renderer-raw-fence-p renderer))))
+                             :raw-fence-p (markdown-renderer-raw-fence-p renderer)
+                             :link-destination-function
+                             (markdown-renderer-link-destination-function renderer))))
     (setf (markdown-renderer-code-open-p copy)
           (markdown-renderer-code-open-p renderer)
           (markdown-renderer-code-line-number copy)
@@ -215,12 +230,12 @@ Destinations containing terminal control characters are rejected."
                         (markdown--unescape (subseq text (1+ index) close))
                         url)))))))))
 
-(-> markdown--parse-inline (string) (values string vector))
-(defun markdown--parse-inline (text)
-  "Return TEXT without inline markers plus per-character styles.
+(-> markdown--parse-inline (string &optional (option function)) (values string vector))
+(defun markdown--parse-inline (text &optional link-destination-function)
+  "Return TEXT without inline markers and the style of each visible character.
 
-Recognizes code, links, strong, and emphasis spans. Link destinations are
-retained in style descriptors for the row's widget conversion."
+If LINK-DESTINATION-FUNCTION is supplied, use its return value as the link
+style destination."
   (let ((rendered (make-array (length text) :element-type 'character
                               :adjustable t :fill-pointer 0))
         (styles   (make-array (length text) :adjustable t :fill-pointer 0))
@@ -238,9 +253,12 @@ retained in style descriptors for the row's widget conversion."
              (emit-link ()
                (multiple-value-bind (end label url) (markdown--link-at text index)
                  (when end
-                   (loop for character across label
-                         do (vector-push-extend character rendered)
-                            (vector-push-extend (cons ':link url) styles))
+                   (let ((style (cons ':link (if link-destination-function
+                                                 (the string (funcall link-destination-function url))
+                                                 url))))
+                     (loop for character across label
+                           do (vector-push-extend character rendered)
+                              (vector-push-extend style styles)))
                    (setf index end)
                    t)))
 
@@ -458,27 +476,27 @@ that compact form even though stricter Markdown dialects require three."
              (make-list (length cells) :initial-element 3)
              :fill-p    t))))
 
-(-> markdown--table-cell-rows (string integer boolean) list)
-(defun markdown--table-cell-rows (cell width header-p)
+(-> markdown--table-cell-rows (markdown-renderer string integer &key (:header-p boolean)) list)
+(defun markdown--table-cell-rows (renderer cell width &key header-p)
   "Return CELL wrapped to WIDTH as rows of inline spans.
 
-HEADER-P makes all visible header text strong. Body cells retain ordinary
-inline Markdown styling."
+HEADER-P makes header text strong, except for links with transformed destinations."
   (multiple-value-bind (rendered styles)
-      (markdown--parse-inline cell)
+      (markdown--parse-inline cell (markdown-renderer-link-destination-function renderer))
+    (when header-p
+      (map-into styles (lambda (style)
+                         (if (and (markdown-renderer-link-destination-function renderer)
+                                  (consp style))
+                             style
+                             ':strong))
+                styles))
     (let ((rows   nil)
           (cursor 0))
       (dolist (row-text (wrap-text rendered width))
         (let ((start (if (zerop (length row-text))
                          cursor
                          (search row-text rendered :start2 cursor))))
-          (push (if header-p
-                    (and (plusp (length row-text))
-                         (list (make-span ':strong row-text)))
-                    (markdown--style-runs rendered
-                                          styles
-                                          :start start
-                                          :end   (+ start (length row-text))))
+          (push (markdown--style-runs rendered styles :start start :end (+ start (length row-text)))
                 rows)
           (setf cursor (+ start (length row-text)))))
       (or (nreverse rows) (list nil)))))
@@ -489,7 +507,7 @@ inline Markdown styling."
   (let* ((widths  (markdown--table-column-widths renderer cells))
          (columns (loop for cell in cells
                         for width in widths
-                        collect (markdown--table-cell-rows cell width header-p)))
+                        collect (markdown--table-cell-rows renderer cell width :header-p header-p)))
          (height  (loop for column in columns maximize (length column))))
     (loop for row-index below height
           collect
@@ -582,7 +600,7 @@ inline Markdown styling."
     (renderer content &key first-prefix continuation-prefix)
   "Return CONTENT as wrapped, prefixed, styled transcript rows."
   (multiple-value-bind (rendered styles)
-      (markdown--parse-inline content)
+      (markdown--parse-inline content (markdown-renderer-link-destination-function renderer))
     (let* ((prefix-width  (max (spans-width first-prefix)
                                (spans-width continuation-prefix)))
            (content-width (max 8 (- (markdown-renderer-width renderer)

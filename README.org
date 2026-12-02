@@ -39,6 +39,9 @@ Call =markdown-render-line= when a newline commits that logical line.
 
 - =markdown-renderer=: stateful renderer class
 - =markdown-renderer-create=: create a renderer with =:width=
+  and an optional pure =:link-destination-function=. The function takes a parsed
+  Markdown link destination and returns the string used in the link action.
+  The same function is used for preview and committed rows.
 - =markdown-renderer-width=: read its effective row width
 - =markdown-renderer-closed-code-source=: the raw text of the fence that just
   closed, or =nil= once another fence opens; its closing row ends in a
