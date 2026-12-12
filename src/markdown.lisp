@@ -8,12 +8,30 @@
     :reader        markdown-renderer-width
     :type          (integer 24)
     :documentation "The total cell budget for one rendered row including indents.")
+   (heading-role-function
+    :initarg       :heading-role-function
+    :initform      nil
+    :reader        markdown-renderer-heading-role-function
+    :type          (or null function)
+    :documentation "Optional role mapper for ATX headings, including previews.")
+   (inline-decorator
+    :initarg       :inline-decorator
+    :initform      nil
+    :reader        markdown-renderer-inline-decorator
+    :type          (or null function)
+    :documentation "Optional pure function restyling unwrapped inline semantic items.")
    (link-destination-function
     :initarg       :link-destination-function
     :initform      nil
     :reader        markdown-renderer-link-destination-function
     :type          (or null function)
     :documentation "An optional pure function from parsed link destinations to action destinations.")
+   (fence-widget-function
+    :initarg       :fence-widget-function
+    :initform      nil
+    :reader        markdown-renderer-fence-widget-function
+    :type          (or null function)
+    :documentation "Optional pure factory accepting exact fenced source and copy label.")
    (raw-fence-p
     :initarg       :raw-fence-p
     :initform      nil
@@ -80,16 +98,29 @@
    "A line-oriented renderer turning a restrained markdown subset into styled rows."))
 
 (-> markdown-renderer-create
-    (&key (:width integer) (:raw-fence-p boolean) (:link-destination-function (option function)))
+    (&key (:width integer) (:raw-fence-p boolean) (:inline-decorator (option function))
+          (:heading-role-function (option function)) (:fence-widget-function (option function))
+          (:link-destination-function (option function)))
     markdown-renderer)
-(defun markdown-renderer-create (&key (width 80) raw-fence-p link-destination-function)
-  "Create a Markdown renderer that wraps rows within WIDTH cells.
-
-LINK-DESTINATION-FUNCTION is an optional pure function that takes a parsed
-link destination string and returns the destination string for the link action."
+(defun markdown-renderer-create (&key (width 80) raw-fence-p inline-decorator
+                                      heading-role-function fence-widget-function
+                                      link-destination-function)
+  "Create a renderer within WIDTH cells with optional presentation hooks.
+HEADING-ROLE-FUNCTION maps heading roles. INLINE-DECORATOR takes a list of
+unwrapped inline spans and widgets after block role mapping and returns items
+with exactly the same concatenated text. This includes headings and table cells,
+but excludes fenced blocks, indentation and table borders. Leave literal spans
+and existing widget actions intact when restyling prose.
+LINK-DESTINATION-FUNCTION takes a parsed link destination string and returns
+the destination string for the link action.
+FENCE-WIDGET-FUNCTION takes the exact original source and displayed label on
+fence close and returns an item. Hooks must be pure, including in previews."
   (make-instance 'markdown-renderer
                  :width                     (max 24 width)
                  :raw-fence-p               raw-fence-p
+                 :inline-decorator          inline-decorator
+                 :heading-role-function     heading-role-function
+                 :fence-widget-function     fence-widget-function
                  :link-destination-function link-destination-function))
 
 (-> markdown--copy-renderer (markdown-renderer) markdown-renderer)
@@ -98,8 +129,14 @@ link destination string and returns the destination string for the link action."
   (let ((copy (make-instance 'markdown-renderer
                              :width       (markdown-renderer-width renderer)
                              :raw-fence-p (markdown-renderer-raw-fence-p renderer)
+                             :inline-decorator
+                             (markdown-renderer-inline-decorator renderer)
                              :link-destination-function
-                             (markdown-renderer-link-destination-function renderer))))
+                             (markdown-renderer-link-destination-function renderer)
+                             :heading-role-function
+                             (markdown-renderer-heading-role-function renderer)
+                             :fence-widget-function
+                             (markdown-renderer-fence-widget-function renderer))))
     (setf (markdown-renderer-code-open-p copy)
           (markdown-renderer-code-open-p renderer)
           (markdown-renderer-code-line-number copy)
@@ -283,10 +320,14 @@ style destination."
 
 (-> markdown--style-span (t string) t)
 (defun markdown--style-span (style text)
-  "Turn a parser style and visible text into a span or link widget."
-  (if (and (consp style) (eq (first style) ':link))
-      (make-widget ':link text (list ':open-url (rest style)))
-      (make-span style text)))
+  "Turn STYLE and visible TEXT into a span or widget."
+  (cond
+    ((widget-p style)
+     (item-with-text style text))
+    ((consp style)
+     (make-widget ':link text (list ':open-url (rest style))))
+    (t
+     (make-span style text))))
 
 (-> markdown--style-runs
     (string vector &key (:start integer) (:end integer))
@@ -308,6 +349,28 @@ style destination."
                        (subseq rendered run-start end))
             spans))
     (nreverse spans)))
+
+(-> markdown--inline-layout (markdown-renderer string &optional (option function)) (values string vector))
+(defun markdown--inline-layout (renderer text &optional style-function)
+  "Return inline text and character styles after role mapping and decoration."
+  (multiple-value-bind (rendered styles)
+      (markdown--parse-inline text (markdown-renderer-link-destination-function renderer))
+    (when style-function
+      (map-into styles style-function styles))
+    (let ((decorate (markdown-renderer-inline-decorator renderer)))
+      (when decorate
+        (let ((offset 0))
+          (dolist (item (funcall decorate (markdown--style-runs rendered styles)))
+            (let* ((text (item-text item))
+                   (end  (+ offset (length text))))
+              (unless (and (<= end (length rendered))
+                           (string= text rendered :start2 offset :end2 end))
+                (error "Markdown inline decoration changed the rendered text."))
+              (fill styles (if (widget-p item) item (item-role item)) :start offset :end end)
+              (setf offset end)))
+          (unless (= offset (length rendered))
+            (error "Markdown inline decoration removed rendered text.")))))
+    (values rendered styles)))
 
 
 ;;;; -- Line Classification --
@@ -455,27 +518,26 @@ that compact form even though stricter Markdown dialects require three."
 
 (-> markdown--table-cell-rows (markdown-renderer string integer &key (:header-p boolean)) list)
 (defun markdown--table-cell-rows (renderer cell width &key header-p)
-  "Return CELL wrapped to WIDTH as rows of inline spans.
-
-HEADER-P makes header text strong, except for links with transformed destinations."
+  "Return CELL wrapped to WIDTH as rows of inline items."
   (multiple-value-bind (rendered styles)
-      (markdown--parse-inline cell (markdown-renderer-link-destination-function renderer))
-    (when header-p
-      (map-into styles (lambda (style)
-                         (if (and (markdown-renderer-link-destination-function renderer)
-                                  (consp style))
-                             style
-                             ':strong))
-                styles))
+      (markdown--inline-layout
+       renderer cell
+       (when header-p
+         (let ((decorate      (markdown-renderer-inline-decorator renderer))
+               (link-function (markdown-renderer-link-destination-function renderer)))
+           (lambda (style)
+             (if (or (and decorate (eq style ':code))
+                     (and (or decorate link-function) (consp style)))
+                 style
+                 ':strong)))))
     (let ((rows   nil)
           (cursor 0))
       (dolist (row-text (wrap-text rendered width))
-        (let ((start (if (zerop (length row-text))
-                         cursor
-                         (search row-text rendered :start2 cursor))))
-          (push (markdown--style-runs rendered styles :start start :end (+ start (length row-text)))
-                rows)
-          (setf cursor (+ start (length row-text)))))
+        (let* ((start (if (zerop (length row-text)) cursor
+                          (search row-text rendered :start2 cursor)))
+               (end   (+ start (length row-text))))
+          (push (markdown--style-runs rendered styles :start start :end end) rows)
+          (setf cursor end)))
       (or (nreverse rows) (list nil)))))
 
 (-> markdown--table-rows (markdown-renderer list boolean) list)
@@ -570,13 +632,12 @@ HEADER-P makes header text strong, except for links with transformed destination
 
 (-> markdown--wrapped-rows
     (markdown-renderer string
-     &key (:first-prefix list) (:continuation-prefix list))
+     &key (:first-prefix list) (:continuation-prefix list) (:style-function (option function)))
     list)
-(defun markdown--wrapped-rows
-    (renderer content &key first-prefix continuation-prefix)
+(defun markdown--wrapped-rows (renderer content &key first-prefix continuation-prefix style-function)
   "Return CONTENT as wrapped, prefixed, styled transcript rows."
   (multiple-value-bind (rendered styles)
-      (markdown--parse-inline content (markdown-renderer-link-destination-function renderer))
+      (markdown--inline-layout renderer content style-function)
     (let* ((prefix-width  (max (spans-width first-prefix)
                                (spans-width continuation-prefix)))
            (content-width (max 8 (- (markdown-renderer-width renderer)
@@ -640,6 +701,12 @@ HEADER-P makes header text strong, except for links with transformed destination
 
 
 ;;;; -- Public Rendering Operations --
+(-> markdown-inline-spans (string) list)
+(defun markdown-inline-spans (text)
+  "Return sanitized, unwrapped inline Markdown TEXT as semantic items."
+  (multiple-value-bind (rendered styles)
+      (markdown--parse-inline (sanitize-text text))
+    (markdown--style-runs rendered styles)))
 
 (-> markdown-render-inline (string integer) list)
 (defun markdown-render-inline (text width)
@@ -668,8 +735,10 @@ HEADER-P makes header text strong, except for links with transformed destination
 (-> markdown--ordinary-fence-rows (markdown-renderer list) list)
 (defun markdown--ordinary-fence-rows (renderer lines)
   "Return LINES rendered as an ordinary fenced code block at RENDERER's width."
-  (let ((copy (markdown-renderer-create :width      (markdown-renderer-width renderer)
-                                       :raw-fence-p t))
+  (let ((copy (markdown-renderer-create
+               :width (markdown-renderer-width renderer) :raw-fence-p t
+               :heading-role-function (markdown-renderer-heading-role-function renderer)
+               :fence-widget-function (markdown-renderer-fence-widget-function renderer)))
         (rows nil))
     (dolist (line lines (nreverse rows))
       (setf rows (nconc (nreverse (markdown-render-line copy line)) rows)))))
@@ -725,6 +794,46 @@ HEADER-P makes header text strong, except for links with transformed destination
               "rendering error"))
            condition)))
 
+(-> markdown--fence-close-row (markdown-renderer) list)
+(defun markdown--fence-close-row (renderer)
+  "Return a fence footer, creating an application widget when requested."
+  (let ((factory (markdown-renderer-fence-widget-function renderer)))
+    (list (make-span ':dim "  ``` ")
+          (if factory
+              (funcall factory (markdown-renderer-closed-code-source renderer) "⧉ copy")
+              (make-span ':code-copy "⧉ copy")))))
+
+(-> markdown--heading-p (string) boolean)
+(defun markdown--heading-p (line)
+  "Return true for an ATX heading of level one through six."
+  (let* ((start (or (position-if-not (lambda (character) (char= character #\Space)) line)
+                    (length line)))
+         (end   (or (position-if-not (lambda (character) (char= character #\#)) line :start start)
+                    (length line))))
+    (and (<= start 3) (<= 1 (- end start) 6)
+         (or (= end (length line))
+             (not (null (find (char line end) '(#\Space #\Tab))))))))
+
+(-> markdown--heading-rows (markdown-renderer string) list)
+(defun markdown--heading-rows (renderer line)
+  "Render heading markup and inline items, mapping ordinary roles."
+  (let ((mapper (markdown-renderer-heading-role-function renderer)))
+    (cond
+      ((null mapper)
+       (markdown--wrapped-rows renderer line))
+      ((markdown-renderer-inline-decorator renderer)
+       (markdown--wrapped-rows renderer line
+                               :style-function (lambda (style)
+                                                 (if (keywordp style)
+                                                     (funcall mapper style)
+                                                     style))))
+      (t
+       (loop for row in (markdown--wrapped-rows renderer line)
+             collect (loop for item in row
+                           collect (if (widget-p item) item
+                                       (item-with-text item (item-text item)
+                                                       :role (funcall mapper (item-role item))))))))))
+
 (-> markdown--close-mermaid (markdown-renderer) list)
 (defun markdown--close-mermaid (renderer)
   "Close RENDERER's Mermaid fence and return its diagram rows.
@@ -745,9 +854,7 @@ source as an ordinary fenced code block."
           (markdown-renderer-code-source renderer) nil)
     (markdown--clear-mermaid renderer)
     (if rows
-        (append rows
-                (list (list (make-span ':dim "  ``` ")
-                            (make-span ':code-copy "⧉ copy"))))
+        (append rows (list (markdown--fence-close-row renderer)))
         (append notice
                 (markdown--ordinary-fence-rows renderer (append source-lines (list "```")))))))
 
@@ -771,8 +878,7 @@ source as an ordinary fenced code block."
              (format nil "~{~A~^~%~}"
                      (reverse (markdown-renderer-code-source renderer)))
              (markdown-renderer-code-source renderer) nil)
-       (list (list (make-span ':dim "  ``` ")
-                   (make-span ':code-copy "⧉ copy"))))
+       (list (markdown--fence-close-row renderer)))
       ((and (not (markdown-renderer-raw-fence-p renderer))
             (markdown-renderer-code-open-p renderer)
             (markdown-renderer-mermaid-buffer-p renderer))
@@ -826,6 +932,9 @@ source as an ordinary fenced code block."
               (markdown--mermaid-notice
                renderer "source limit exceeded (65536 characters)."))
             (list (list (make-span ':dim (format nil "  ```~A" language)))))))
+      ((markdown--heading-p line)
+       (markdown--reset-table renderer)
+       (markdown--heading-rows renderer line))
       ((zerop (length (string-trim " " line)))
        (markdown--reset-table renderer)
        (list nil))
@@ -872,3 +981,39 @@ The operation resets only buffered Mermaid state and is idempotent."
           (values nil preview partial))
         (let ((preview-rows (markdown-render-line preview-renderer partial)))
           (values nil (unless (equal preview-rows '(nil)) preview-rows) partial)))))
+
+(-> markdown-render-chunk
+    (markdown-renderer string &key (:pending string) (:finished-p boolean) (:trailing-empty-p boolean))
+    (values list list string))
+(defun markdown-render-chunk (renderer chunk &key (pending "") finished-p trailing-empty-p)
+  "Consume CHUNK after PENDING, returning committed rows, live rows and retained text.
+Complete logical lines commit once. Finish the retained line and flush buffered
+fences when FINISHED-P. TRAILING-EMPTY-P renders an empty final logical line."
+  (let ((text  (if (zerop (length pending)) chunk (concatenate 'string pending chunk)))
+        (start 0)
+        (rows  nil))
+    (flet ((collect-rows (next)
+             (dolist (row next) (push row rows))))
+      (loop for newline = (position #\Newline text :start start)
+            while newline
+            do (collect-rows (markdown-render-line renderer (subseq text start newline)))
+               (setf start (1+ newline)))
+      (let ((retained (subseq text start)))
+        (if finished-p
+            (progn
+              (when (or (plusp (length retained)) trailing-empty-p)
+                (collect-rows (markdown-render-line renderer retained)))
+              (collect-rows (markdown-render-finish renderer))
+              (values (nreverse rows) nil ""))
+            (multiple-value-bind (committed live remainder)
+                (markdown-render-partial renderer retained)
+              (collect-rows committed)
+              (values (nreverse rows) live remainder)))))))
+
+(-> markdown-render-source (markdown-renderer string &key (:trailing-empty-p boolean)) list)
+(defun markdown-render-source (renderer source &key trailing-empty-p)
+  "Render complete SOURCE and flush buffered fences, returning semantic rows.
+Set TRAILING-EMPTY-P to include an empty final logical line, including for
+empty SOURCE. Retain original fenced source exactly for widget factories."
+  (nth-value 0 (markdown-render-chunk renderer source :finished-p    t
+                                                   :trailing-empty-p trailing-empty-p)))
