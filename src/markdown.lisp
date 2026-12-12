@@ -563,11 +563,10 @@ HEADER-P makes header text strong, except for links with transformed destination
 (-> markdown--code-prefixes (markdown-renderer) (values list list))
 (defun markdown--code-prefixes (renderer)
   "Return RENDERER's numbered first-row and unnumbered continuation gutters."
-  (values (list (make-span
-                 ':dim
-                 (format nil "  ~3D │ "
-                         (markdown-renderer-code-line-number renderer))))
-          (list (make-span ':dim "      │ "))))
+  (let* ((prefix (format nil "  ~3D │ " (markdown-renderer-code-line-number renderer)))
+         (blank  (substitute-if #\Space #'digit-char-p prefix)))
+    (values (list (make-span ':dim prefix))
+            (list (make-span ':dim blank)))))
 
 (-> markdown--wrapped-rows
     (markdown-renderer string
@@ -617,7 +616,8 @@ HEADER-P makes header text strong, except for links with transformed destination
                       (aref highlighted 0))
                  (and (plusp (length line))
                       (list (make-span ':plain line)))))
-           (content-width (max 8 (- (markdown-renderer-width renderer) 8)))
+           (content-width (max 1 (- (markdown-renderer-width renderer)
+                                    (spans-width first-prefix))))
            (rows          nil)
            (cursor        0))
       (loop for row-text in (wrap-text line content-width)

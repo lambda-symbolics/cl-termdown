@@ -159,6 +159,17 @@
 (-> test-markdown-code-blocks () null)
 (defun test-markdown-code-blocks ()
   "Test fenced code blocks with syntax, numbered gutters, and state resets."
+  (let ((renderer (markdown-renderer-create :width 24)))
+    (markdown-render-line renderer "```")
+    (dotimes (i 998) (markdown-render-line renderer ""))
+    (let ((before (markdown-render-line renderer "abcdefghijklmnop"))
+          (after  (markdown-render-line renderer "abcdefghijklmnop")))
+      (test-assert (and (= 1 (length before)) (= 2 (length after))
+                        (every (lambda (row) (<= (spans-width row) 24)) (append before after)))
+                   "four-digit line numbers reduce the available wrapping width")
+      (test-assert (= (position #\a (spans-text (first after)))
+                      (position #\p (spans-text (second after))))
+                   "continuations align with the four-digit gutter")))
   (let ((renderer (markdown-renderer-create :width 40)))
     (test-assert (string= (markdown-tests--row-text
                            (first (markdown-render-line renderer "```lisp")))
