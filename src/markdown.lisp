@@ -290,8 +290,7 @@ style destination."
                            (markdown--escapable-p (char text (1+ index))))
                       (progn
                         (incf index)
-                        (emit)
-                        (incf index))
+                        (emit))
                       (cond
                         ((and (marker-p "**")
                               (markdown--inline-openable-p text index "**"))

@@ -57,6 +57,13 @@
 (-> test-markdown-inline-spans () null)
 (defun test-markdown-inline-spans ()
   "Test emphasis, strong, and code span parsing with literal fallbacks."
+  (let* ((text     "a\\*bc\\[\\]**bold**")
+         (expected (list (make-span :plain "a*bc[]") (make-span :strong "bold"))))
+    (test-assert (equal (first (markdown-render-inline text 40)) expected)
+                 "inline escapes preserve following letters, escapes and markup")
+    (test-assert (equal (first (markdown-render-line (markdown-renderer-create) text))
+                        (cons (make-span :plain "  ") expected))
+                 "committed lines consume only the escaped pair"))
   (let* ((renderer (markdown-renderer-create :width 60))
          (row      (first (markdown-render-line
                            renderer
