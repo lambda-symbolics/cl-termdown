@@ -28,21 +28,21 @@
   :version "ql-2024-10-12"))
 ("cl-colorist" .
  (:class qlot/source/git:source-git
-  :initargs (:remote-url "https://github.com/lambda-symbolics/cl-colorist.git" :ref "a4b65e63f40248c091d8ccf6023ad6fef5de7f0d")
-  :version "git-a4b65e63f40248c091d8ccf6023ad6fef5de7f0d"))
+  :initargs (:remote-url "https://github.com/lambda-symbolics/cl-colorist.git" :ref "ff417e73cc3a3600b7241883c30caa8c6d579204")
+  :version "git-ff417e73cc3a3600b7241883c30caa8c6d579204"))
 ("clinedi" .
  (:class qlot/source/git:source-git
-  :initargs (:remote-url "https://github.com/lambda-symbolics/clinedi.git" :ref "a7b257ac68296a349b83e238290616574ee0136b")
-  :version "git-a7b257ac68296a349b83e238290616574ee0136b"))
+  :initargs (:remote-url "https://github.com/lambda-symbolics/clinedi.git" :ref "55cab72454ed94d3be233810da79a02472dfa0b6")
+  :version "git-55cab72454ed94d3be233810da79a02472dfa0b6"))
 ("clermaid" .
  (:class qlot/source/git:source-git
-  :initargs (:remote-url "https://github.com/lambda-symbolics/clermaid.git" :ref "adda288e76c2116da99c611af22442ad7c277756")
-  :version "git-adda288e76c2116da99c611af22442ad7c277756"))
+  :initargs (:remote-url "https://github.com/lambda-symbolics/clermaid.git" :ref "8d106b0123dd6a6b04dc2a035880a762db126ec2")
+  :version "git-8d106b0123dd6a6b04dc2a035880a762db126ec2"))
 ("colorlisp" .
  (:class qlot/source/git:source-git
-  :initargs (:remote-url "https://github.com/lambda-symbolics/colorlisp.git" :ref "05a3313d52e2a2c643219a750dd5045df56c1cd7")
-  :version "git-05a3313d52e2a2c643219a750dd5045df56c1cd7"))
+  :initargs (:remote-url "https://github.com/lambda-symbolics/colorlisp.git" :ref "251a1cfdb3ac19ed2790ebf51c7ff84a16475397")
+  :version "git-251a1cfdb3ac19ed2790ebf51c7ff84a16475397"))
 ("colordiff" .
  (:class qlot/source/git:source-git
-  :initargs (:remote-url "https://github.com/lambda-symbolics/colordiff.git" :ref "929457427d42dc0eebe847b49889c60c5259490f")
-  :version "git-929457427d42dc0eebe847b49889c60c5259490f"))
+  :initargs (:remote-url "https://github.com/lambda-symbolics/colordiff.git" :ref "5c6eeb484488d5ce5fa195839281f5a9c23414c4")
+  :version "git-5c6eeb484488d5ce5fa195839281f5a9c23414c4"))
