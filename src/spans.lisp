@@ -101,9 +101,13 @@ text is. Widgets with empty labels have no region."
 
 (-> spans-width (list) (integer 0))
 (defun spans-width (spans)
-  "Return the total terminal cell width of SPANS and widgets."
-  (loop for span in (presentation-spans spans)
-        sum (text-cell-width (span-text span))))
+  "Measure the visible row as a whole, including graphemes split across roles."
+  (cond ((null spans)
+         0)
+        ((and (null (rest spans)) (span-p (first spans)))
+         (text-cell-width (sanitize-text (span-text (first spans)))))
+        (t
+         (text-cell-width (spans-text spans)))))
 
 (-> termdown--spans-subseq (list integer integer) list)
 (defun termdown--spans-subseq (spans start end)
