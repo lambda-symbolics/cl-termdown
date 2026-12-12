@@ -145,15 +145,27 @@ link destination string and returns the destination string for the link action."
          (not (char= (char text after) #\Space))
          (not (null (markdown--inline-close-position text after marker))))))
 
-(-> markdown--escaped-p (string integer) boolean)
-(defun markdown--escaped-p (text index)
-  "Return true when TEXT's character at INDEX has an odd preceding slash run."
-  (let ((slashes 0)
-        (cursor  (1- index)))
-    (loop while (and (>= cursor 0) (char= (char text cursor) #\\))
-          do (incf slashes)
-             (decf cursor))
-    (oddp slashes)))
+(-> markdown--link-delimiters (string) vector)
+(defun markdown--link-delimiters (text)
+  "Index unescaped closing positions by opener, leaving unmatched entries NIL.
+
+Labels nest brackets independently of the parentheses nested in destinations."
+  (let ((matches  (make-array (length text) :initial-element nil))
+        (brackets nil)
+        (parens   nil))
+    (loop for index below (length text)
+          do (case (char text index)
+               (#\\
+                (incf index))
+               (#\[
+                (push index brackets))
+               (#\]
+                (when brackets (setf (aref matches (pop brackets)) index)))
+               (#\(
+                (push index parens))
+               (#\)
+                (when parens (setf (aref matches (pop parens)) index)))))
+    matches))
 
 (-> markdown--escapable-p (character) boolean)
 (defun markdown--escapable-p (character)
@@ -174,61 +186,24 @@ link destination string and returns the destination string for the link action."
                    (incf index))
                  (write-char character stream)))))
 
-(-> markdown--link-at (string integer)
+(-> markdown--link-at (string integer vector)
     (values (option integer) (option string) (option string)))
-(defun markdown--link-at (text index)
-  "Return the end, label, and destination of a link beginning at INDEX.
-
-Bracket and parenthesis nesting is accepted, with Markdown escapes.
-Destinations containing terminal control characters are rejected."
-  (when (and (< index (length text))
-             (char= (char text index) #\[)
-             (not (markdown--escaped-p text index)))
-    (let ((depth 1) (cursor (1+ index)) (close nil))
-      (loop while (< cursor (length text))
-            do (cond
-                 ((and (char= (char text cursor) #\\)
-                       (< (1+ cursor) (length text)))
-                  (incf cursor 2))
-                 ((char= (char text cursor) #\[)
-                  (incf depth) (incf cursor))
-                 ((char= (char text cursor) #\])
-                  (decf depth)
-                  (if (zerop depth)
-                      (setf close cursor cursor (1+ cursor))
-                      (incf cursor)))
-                 (t
-                  (incf cursor)))
-            when close do (return))
-      (when (and close (< cursor (length text))
-                 (char= (char text cursor) #\())
-        (let ((url-start   (1+ cursor))
-              (url-end     (1+ cursor))
-              (paren-depth 1))
-          (loop while (< url-end (length text))
-                do (cond
-                     ((and (char= (char text url-end) #\\)
-                           (< (1+ url-end) (length text)))
-                      (incf url-end 2))
-                     ((char= (char text url-end) #\()
-                      (incf paren-depth) (incf url-end))
-                     ((char= (char text url-end) #\))
-                      (decf paren-depth)
-                      (if (zerop paren-depth)
-                          (return)
-                          (incf url-end)))
-                     (t
-                      (incf url-end))))
-          (when (and (< url-end (length text)) (zerop paren-depth))
-            (let ((url (markdown--unescape (subseq text url-start url-end))))
-              (when (and (plusp (length url))
-                         (not (find-if (lambda (character)
-                                         (or (< (char-code character) 32)
-                                             (= (char-code character) 127)))
-                                       url)))
-                (values (1+ url-end)
-                        (markdown--unescape (subseq text (1+ index) close))
-                        url)))))))))
+(defun markdown--link-at (text index matches)
+  "Return the end, label and destination for a bracket opener using MATCHES."
+  (let* ((close   (aref matches index))
+         (open    (and close (1+ close)))
+         (url-end (and open (< open (length text)) (char= (char text open) #\()
+                       (aref matches open))))
+    (when url-end
+      (let ((url (markdown--unescape (subseq text (1+ open) url-end))))
+        (when (and (plusp (length url))
+                   (not (find-if (lambda (character)
+                                   (or (< (char-code character) 32)
+                                       (= (char-code character) 127)))
+                                 url)))
+          (values (1+ url-end)
+                  (markdown--unescape (subseq text (1+ index) close))
+                  url))))))
 
 (-> markdown--parse-inline (string &optional (option function)) (values string vector))
 (defun markdown--parse-inline (text &optional link-destination-function)
@@ -239,6 +214,7 @@ style destination."
   (let ((rendered (make-array (length text) :element-type 'character
                               :adjustable t :fill-pointer 0))
         (styles   (make-array (length text) :adjustable t :fill-pointer 0))
+        (matches  nil)
         (mode ':plain) (code-return-mode ':plain) (index 0))
     (labels ((emit (&optional (style mode))
                (vector-push-extend (char text index) rendered)
@@ -251,7 +227,9 @@ style destination."
                       (string= text marker :start1 index :end1 end))))
 
              (emit-link ()
-               (multiple-value-bind (end label url) (markdown--link-at text index)
+               (unless matches
+                 (setf matches (markdown--link-delimiters text)))
+               (multiple-value-bind (end label url) (markdown--link-at text index matches)
                  (when end
                    (let ((style (cons ':link (if link-destination-function
                                                  (the string (funcall link-destination-function url))
@@ -274,7 +252,7 @@ style destination."
                  ((and (char= (char text index) #\`)
                        (position #\` text :start (1+ index)))
                   (setf code-return-mode mode mode ':code) (incf index))
-                 ((emit-link)
+                 ((and (char= (char text index) #\[) (emit-link))
                   nil)
                  ((eq mode ':strong)
                   (if (and (marker-p "**") (closable-p))

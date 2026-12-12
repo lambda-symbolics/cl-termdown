@@ -373,6 +373,14 @@
 (-> test-markdown-links () null)
 (defun test-markdown-links ()
   "Test link destinations, labels, plain rendering, and OSC 8 presentation."
+  (let* ((prefix (make-string 4096 :initial-element #\[))
+         (text   (concatenate 'string prefix "[a\\]b](page(one))"))
+         (row    (first (markdown-render-inline text (length text))))
+         (link   (find-if #'widget-p row)))
+    (test-assert (string= (spans-text row) (concatenate 'string prefix "a]b"))
+                 "unmatched outer brackets stay literal before a valid inner label")
+    (test-assert (and link (equal (widget-action link) '(:open-url "page(one)")))
+                 "escaped brackets and nested parentheses keep the inner destination"))
   (dolist (specification '(("**" :strong) ("*" :emphasis)))
     (destructuring-bind (marker role) specification
       (dolist (prefix '("" "1. " "- "))
