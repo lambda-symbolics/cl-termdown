@@ -107,11 +107,14 @@ terminal hit testing. Cell regions cover whole graphemes even when their
 characters cross item boundaries. START shifts either unit; empty labels
 and labels without visible cells have no cell region."
   (let* ((texts    (mapcar (lambda (item) (sanitize-text (item-text item))) items))
-         (text     (apply #'concatenate 'string texts))
          (position 0)
          (regions  nil))
     (multiple-value-bind (starts ends)
-        (when (eq unit ':cell) (termdown--cell-offsets text))
+        (when (eq unit ':cell)
+          (termdown--cell-offsets
+           (with-output-to-string (stream)
+             (dolist (text texts)
+               (write-string text stream)))))
       (loop for item in items
             for label in texts
             for end = (+ position (length label))
@@ -193,7 +196,9 @@ when an explicit display-only projection is needed."
                                             (sanitize-text (item-text span)
                                                            :single-line-p t)))
                           spans))
-         (text    (apply #'concatenate 'string (mapcar #'item-text safe)))
+         (text    (with-output-to-string (stream)
+                    (dolist (item safe)
+                      (write-string (item-text item) stream))))
          (visible (clinedi:text-cell-prefix text (max 0 maximum-width))))
     (termdown--spans-subseq safe 0 (length visible))))
 
