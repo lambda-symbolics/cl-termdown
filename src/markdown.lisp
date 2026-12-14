@@ -365,11 +365,15 @@ style destination."
                    (end  (+ offset (length text))))
               (unless (and (<= end (length rendered))
                            (string= text rendered :start2 offset :end2 end))
-                (error "Markdown inline decoration changed the rendered text."))
+                (error 'markdown-inline-decoration-error
+                       :position       offset
+                       :format-control "Markdown inline decoration changed the rendered text."))
               (fill styles (if (widget-p item) item (item-role item)) :start offset :end end)
               (setf offset end)))
           (unless (= offset (length rendered))
-            (error "Markdown inline decoration removed rendered text.")))))
+            (error 'markdown-inline-decoration-error
+                   :position       offset
+                   :format-control "Markdown inline decoration removed rendered text.")))))
     (values rendered styles)))
 
 
@@ -1017,3 +1021,14 @@ Set TRAILING-EMPTY-P to include an empty final logical line, including for
 empty SOURCE. Retain original fenced source exactly for widget factories."
   (nth-value 0 (markdown-render-chunk renderer source :finished-p    t
                                                    :trailing-empty-p trailing-empty-p)))
+
+
+;;;; -- Conditions --
+
+(define-condition markdown-inline-decoration-error (simple-error)
+  ((position
+    :initarg       :position
+    :reader        markdown-inline-decoration-error-position
+    :type          (integer 0)
+    :documentation "The start offset of the changed item or omitted suffix."))
+  (:documentation "An inline decoration that changes or removes rendered text."))
