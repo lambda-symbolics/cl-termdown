@@ -43,6 +43,10 @@
    #:markdown-renderer-closed-code-source
    #:markdown-renderer-create
    #:markdown-renderer-width
+   #:markdown-stream
+   #:markdown-stream-create
+   #:markdown-stream-feed
+   #:markdown-stream-pending
    #:span
    #:span-p
    #:span-role

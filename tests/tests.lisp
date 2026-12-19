@@ -480,6 +480,72 @@
       (test-assert (not (find #\Escape styled))
                    "non-ASCII destinations remain plain text"))))
 
+(-> markdown-tests--stream-rows (list) list)
+(defun markdown-tests--stream-rows (rows)
+  "Compare exact text, role, and widget actions without relying on structure identity."
+  (loop for row in rows
+        collect (loop for item in row
+                      collect (list (termdown:item-role item) (termdown:item-text item)
+                                    (and (widget-p item) (widget-action item))))))
+
+(-> test-markdown-stream-deltas () null)
+(defun test-markdown-stream-deltas ()
+  "Compare every live delta and its final commit with the complete-preview API."
+  (dolist (width '(9 15 24 80))
+    (dolist (source (list "Alphabetabcdefghijklmnopqrstu    ABC DEFGHIJ   KLM     "
+                          "A        B         C          D        "
+                          "Long ordinary words, and punctuation! (Only prose.)    "
+                          "abcdefghijklmnopqrstuvwxyz0123456789xyz  **late bold** `code`"
+                          "abcdefghijklmnopqrstuvwxyz0123456789 [late link](https://example.com)"
+                          (format nil "Alphabet    ~C~%wide 猫 and emoji 👩‍💻~%| A | B |~%| --- | --- |" #\Return)
+                          (format nil "```mermaid~%graph TD~%A-->B")
+                          (format nil "```lisp~%(+ 1 2)~%```~%Ordinary prose after a fence  ")))
+      (dolist (chunk-size '(1 7 31))
+        (let* ((baseline (markdown-renderer-create :width width))
+               (stream   (termdown:markdown-stream-create (markdown-renderer-create :width width)))
+               (pending  "")
+               (preview  nil))
+          (flet ((compare-feed (chunk &key finished-p)
+                   (multiple-value-bind (rows tail next-pending)
+                       (termdown:markdown-render-chunk baseline chunk :pending          pending
+                                                                      :finished-p       finished-p
+                                                                      :trailing-empty-p t)
+                     (multiple-value-bind (committed retained replacement)
+                         (termdown:markdown-stream-feed stream chunk :finished-p finished-p :trailing-empty-p t)
+                       (let ((next (append (subseq preview 0 retained) replacement)))
+                         (test-assert (and (equal (markdown-tests--stream-rows rows)
+                                                  (markdown-tests--stream-rows committed))
+                                           (equal (markdown-tests--stream-rows tail)
+                                                  (markdown-tests--stream-rows next))
+                                           (string= next-pending (termdown:markdown-stream-pending stream)))
+                                      (format nil "Streaming matches full preview at width ~D after ~S and ~S"
+                                              width pending chunk))
+                         (setf preview next pending next-pending))))))
+            (loop for start from 0 below (length source) by chunk-size
+                  do (compare-feed (subseq source start (min (+ start chunk-size) (length source)))))
+            (compare-feed "")
+            (compare-feed "" :finished-p t))))))
+  (let* ((stream (termdown:markdown-stream-create (markdown-renderer-create :width 24)))
+         (first  (nth-value 2 (termdown:markdown-stream-feed stream (make-string 45 :initial-element #\a))))
+         (saved  (loop for row in first
+                       collect (loop for item in row collect (copy-seq (termdown:item-text item))))))
+    (multiple-value-bind (committed retained replacement) (termdown:markdown-stream-feed stream "rstu")
+      (test-assert (and (null committed) (= retained 2) (= 1 (length replacement)))
+                   "Overflowed prose rows are retained and only the unstable tail is replaced."))
+    (test-assert (equal (mapcar (lambda (row) (mapcar #'termdown:item-text row)) first) saved)
+                 "Text in rows from earlier feeds is unchanged."))
+  (let* ((pending   (make-string 60 :initial-element #\a))
+         (decorator (lambda (items)
+                      (let ((text (spans-text items)))
+                        (list (make-span (if (char= (char text (1- (length text))) #\z) ':strong ':plain)
+                                         text)))))
+         (stream    (termdown:markdown-stream-create (markdown-renderer-create :inline-decorator decorator))))
+    (termdown:markdown-stream-feed stream pending)
+    (multiple-value-bind (rows retained replacement) (termdown:markdown-stream-feed stream "z")
+      (test-assert (and (null rows) (zerop retained) (eq ':strong (span-role (second (first replacement)))))
+                   "An inline decorator can change text styles at the start of the preview.")))
+  nil)
+
 (-> run-tests () boolean)
 (defun run-tests ()
   "Run all cl-termdown tests and return true on success."
@@ -489,6 +555,7 @@
   (test-span-presentation)
   (test-widget-regions)
   (test-span-items)
+  (test-markdown-stream-deltas)
   (test-markdown-source-chunks)
   (test-markdown-inline-decoration)
   (test-markdown-inline-spans)

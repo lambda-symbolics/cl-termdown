@@ -15,7 +15,8 @@
                               (:file "spans")
                               (:file "layout")
                               (:file "selector")
-                              (:file "markdown"))))
+                              (:file "markdown")
+                              (:file "markdown-stream"))))
   :in-order-to ((asdf:test-op (asdf:test-op #:cl-termdown/tests))))
 
 (asdf:defsystem #:cl-termdown/tests
