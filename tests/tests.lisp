@@ -237,6 +237,13 @@
                    rows)
             (some #'markdown-tests--syntax-span-p (apply #'append rows)))
        "wrapped code keeps syntax spans and honors the renderer width")))
+  (let ((renderer (markdown-renderer-create :width 40))
+        (body     '("Some text" "```lisp" "(print 1)" "```" "More text")))
+    (dolist (line (append '("````markdown") body '("````")))
+      (markdown-render-line renderer line))
+    (test-assert (equal (markdown-renderer-closed-code-source renderer)
+                        (format nil "~{~A~^~%~}" body))
+                 "a longer fence can contain shorter ones"))
   nil)
 
 (-> test-markdown-tables () null)

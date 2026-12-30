@@ -43,6 +43,11 @@
     :accessor      markdown-renderer-code-open-p
     :type          boolean
     :documentation "Whether rendering is inside a fenced code block.")
+   (code-fence
+    :initform      "```"
+    :accessor      markdown-renderer-code-fence
+    :type          string
+    :documentation "The backticks that opened the current code block.")
    (code-line-number
     :initform      1
     :accessor      markdown-renderer-code-line-number
@@ -139,6 +144,8 @@ fence close and returns an item. Hooks must be pure, including in previews."
                              (markdown-renderer-fence-widget-function renderer))))
     (setf (markdown-renderer-code-open-p copy)
           (markdown-renderer-code-open-p renderer)
+          (markdown-renderer-code-fence copy)
+          (markdown-renderer-code-fence renderer)
           (markdown-renderer-code-line-number copy)
           (markdown-renderer-code-line-number renderer)
           (markdown-renderer-code-language copy)
@@ -385,6 +392,14 @@ style destination."
   (if (uiop:string-prefix-p "```" line)
       (values t (string-trim " `" (subseq line 3)))
       (values nil "")))
+
+(-> markdown--closing-fence-p (markdown-renderer string) boolean)
+(defun markdown--closing-fence-p (renderer line)
+  "Return true when LINE closes RENDERER's open code block."
+  (let ((fence (string-right-trim '(#\Space #\Tab #\Return) line)))
+    (and (markdown-renderer-code-open-p renderer)
+         (uiop:string-prefix-p (markdown-renderer-code-fence renderer) fence)
+         (every (lambda (character) (char= character #\`)) fence))))
 
 (-> markdown--fence-language (string) (option language))
 (defun markdown--fence-language (information)
@@ -860,7 +875,9 @@ source as an ordinary fenced code block."
     (if rows
         (append rows (list (markdown--fence-close-row renderer)))
         (append notice
-                (markdown--ordinary-fence-rows renderer (append source-lines (list "```")))))))
+                (markdown--ordinary-fence-rows
+                 renderer
+                 (append source-lines (list (markdown-renderer-code-fence renderer))))))))
 
 (-> markdown-render-line (markdown-renderer string) list)
 (defun markdown-render-line (renderer line)
@@ -869,12 +886,11 @@ source as an ordinary fenced code block."
       (markdown--fence-line-p line)
     (cond
       ((and (not (markdown-renderer-raw-fence-p renderer))
-            (markdown-renderer-code-open-p renderer)
-            fence-p
+            (markdown--closing-fence-p renderer line)
             (markdown-renderer-mermaid-buffer-p renderer))
        (markdown--reset-table renderer)
        (markdown--close-mermaid renderer))
-      ((and (markdown-renderer-code-open-p renderer) fence-p)
+      ((markdown--closing-fence-p renderer line)
        (markdown--reset-table renderer)
        (setf (markdown-renderer-code-open-p renderer) nil
              (markdown-renderer-code-language renderer) nil
@@ -916,6 +932,8 @@ source as an ordinary fenced code block."
       (fence-p
        (markdown--reset-table renderer)
        (setf (markdown-renderer-code-open-p renderer) t
+             (markdown-renderer-code-fence renderer)
+             (subseq line 0 (position #\` line :test-not #'char=))
              (markdown-renderer-code-line-number renderer) 1
              (markdown-renderer-code-language renderer)
              (markdown--fence-language language)
