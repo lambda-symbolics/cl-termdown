@@ -90,6 +90,10 @@ Call =markdown-render-line= when a newline commits that logical line.
 Semantic roles include =:plain=, =:brand=, =:dim=, =:strong=, =:emphasis=,
 =:code=, =:code-copy=, =:notice=, and Colordiff's =:syntax-*= roles.
 
+Link labels use =:link= for plain text and =:link-strong=, =:link-emphasis=,
+or =:link-code= for formatted text. Each run is a widget with the same
+=(:open-url destination)= action, even across wrapped rows.
+
 * Development
 
 #+BEGIN_SRC sh

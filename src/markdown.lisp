@@ -171,23 +171,20 @@ fence close and returns an item. Hooks must be pure, including in previews."
 
 ;;;; -- Inline Emphasis Spans --
 
-(-> markdown--inline-close-position (string integer string) (option integer))
-(defun markdown--inline-close-position (text start marker)
-  "Return the first valid closing MARKER position in TEXT at or after START."
-  (loop for position = (search marker text :start2 start)
-          then (search marker text :start2 (1+ position))
-        while position
-        when (and (plusp position)
-                  (not (char= (char text (1- position)) #\Space)))
-          return position))
-
-(-> markdown--inline-openable-p (string integer string) boolean)
-(defun markdown--inline-openable-p (text index marker)
-  "Return true when MARKER at INDEX opens an emphasis span that also closes."
-  (let ((after (+ index (length marker))))
-    (and (< after (length text))
-         (not (char= (char text after) #\Space))
-         (not (null (markdown--inline-close-position text after marker))))))
+(-> markdown--last-closers (string integer function) (values integer integer))
+(defun markdown--last-closers (text start item-end)
+  "Return the last possible closing positions for * and ** in TEXT, or -1.
+Scan once from START. Skip escapes, code and links up to the exclusive end
+returned by ITEM-END so their markers cannot close surrounding emphasis."
+  (loop with single = -1
+        with double = -1
+        for index = start then (or (funcall item-end index) (1+ index))
+        while (< index (length text))
+        when (and (char= (char text index) #\*) (char/= (char text (1- index)) #\Space))
+          do (setf single index)
+             (when (and (< (1+ index) (length text)) (char= (char text (1+ index)) #\*))
+               (setf double index))
+        finally (return (values single double))))
 
 (-> markdown--link-delimiters (string) vector)
 (defun markdown--link-delimiters (text)
@@ -233,7 +230,7 @@ Labels nest brackets independently of the parentheses nested in destinations."
 (-> markdown--link-at (string integer vector)
     (values (option integer) (option string) (option string)))
 (defun markdown--link-at (text index matches)
-  "Return the end, label and destination for a bracket opener using MATCHES."
+  "Return the end, raw label and unescaped destination for the opener at INDEX."
   (let* ((close   (aref matches index))
          (open    (and close (1+ close)))
          (url-end (and open (< open (length text)) (char= (char text open) #\()
@@ -245,84 +242,106 @@ Labels nest brackets independently of the parentheses nested in destinations."
                                    (or (< (char-code character) 32)
                                        (= (char-code character) 127)))
                                  url)))
-          (values (1+ url-end)
-                  (markdown--unescape (subseq text (1+ index) close))
-                  url))))))
+          (values (1+ url-end) (subseq text (1+ index) close) url))))))
 
-(-> markdown--parse-inline (string &optional (option function)) (values string vector))
-(defun markdown--parse-inline (text &optional link-destination-function)
+(-> markdown--link-role (keyword) keyword)
+(defun markdown--link-role (role)
+  "Return the link style for inline ROLE."
+  (ecase role
+    (:plain
+     ':link)
+    (:strong
+     ':link-strong)
+    (:emphasis
+     ':link-emphasis)
+    (:code
+     ':link-code)))
+
+(-> markdown--parse-inline
+    (string &key (:link-destination-function (option function)) (:label-p boolean))
+    (values string vector))
+(defun markdown--parse-inline (text &key link-destination-function label-p)
   "Return TEXT without inline markers and the style of each visible character.
 
-If LINK-DESTINATION-FUNCTION is supplied, use its return value as the link
-style destination."
-  (let ((rendered (make-array (length text) :element-type 'character
-                              :adjustable t :fill-pointer 0))
-        (styles   (make-array (length text) :adjustable t :fill-pointer 0))
-        (matches  nil)
-        (mode ':plain) (code-return-mode ':plain) (index 0))
+Apply LINK-DESTINATION-FUNCTION once per link. Parse each raw label separately
+with LABEL-P true so its delimiters are local and its brackets are literal."
+  (let ((rendered    (make-array (length text) :element-type 'character
+                                 :adjustable t :fill-pointer 0))
+        (styles      (make-array (length text) :adjustable t :fill-pointer 0))
+        (matches     nil)
+        (mode        ':plain)
+        (last-single nil)
+        (last-double nil)
+        (index       0))
     (labels ((emit (&optional (style mode))
                (vector-push-extend (char text index) rendered)
                (vector-push-extend style styles)
                (incf index))
 
-             (marker-p (marker)
-               (let ((end (+ index (length marker))))
-                 (and (<= end (length text))
-                      (string= text marker :start1 index :end1 end))))
+             (item-end (at)
+               "Return the end of an indivisible item, plus the raw label and URL for links."
+               (case (char text at)
+                 (#\\
+                  (when (and (< (1+ at) (length text)) (markdown--escapable-p (char text (1+ at))))
+                    (+ at 2)))
+                 (#\`
+                  (let ((end (position #\` text :start (1+ at))))
+                    (when end (1+ end))))
+                 (#\[
+                  (unless label-p
+                    (unless matches
+                      (setf matches (markdown--link-delimiters text)))
+                    (markdown--link-at text at matches)))))
 
-             (emit-link ()
-               (unless matches
-                 (setf matches (markdown--link-delimiters text)))
-               (multiple-value-bind (end label url) (markdown--link-at text index matches)
-                 (when end
-                   (let ((style (cons ':link (if link-destination-function
-                                                 (the string (funcall link-destination-function url))
-                                                 url))))
-                     (loop for character across label
-                           do (vector-push-extend character rendered)
-                              (vector-push-extend style styles)))
-                   (setf index end)
-                   t)))
+             (emphasis-marker ()
+               (unless last-single
+                 (multiple-value-setq (last-single last-double)
+                   (markdown--last-closers text (1+ index) #'item-end)))
+               (let* ((double-p (and (< (1+ index) (length text)) (char= (char text (1+ index)) #\*)))
+                      (width    (if double-p 2 1))
+                      (after    (+ index width)))
+                 (cond
+                   ((eq mode ':plain)
+                    (if (and (<= after (if double-p last-double last-single))
+                             (char/= (char text after) #\Space))
+                        (setf mode (if double-p ':strong ':emphasis) index after)
+                        (loop repeat width do (emit))))
+                   ((and (or double-p (eq mode ':emphasis)) (char/= (char text (1- index)) #\Space))
+                    (incf index (if (eq mode ':strong) 2 1))
+                    (setf mode ':plain))
+                   (t
+                    (emit)))))
 
-             (closable-p ()
-               (and (plusp index)
-                    (not (char= (char text (1- index)) #\Space)))))
+             (emit-link (label url)
+               (multiple-value-bind (visible roles) (markdown--parse-inline label :label-p t)
+                 (loop with destination = (if link-destination-function
+                                              (the string (funcall link-destination-function url))
+                                              url)
+                       with style = nil
+                       for character across visible
+                       for role across roles
+                       for link-role = (markdown--link-role (if (eq role ':plain) mode role))
+                       unless (eq link-role (first style))
+                         do (setf style (cons link-role destination))
+                       do (vector-push-extend character rendered)
+                          (vector-push-extend style styles)))))
       (loop while (< index (length text))
-            do (cond
-                 ((eq mode ':code)
-                  (if (char= (char text index) #\`)
-                      (progn (setf mode code-return-mode) (incf index))
-                      (emit)))
-                 ((and (char= (char text index) #\`)
-                       (position #\` text :start (1+ index)))
-                  (setf code-return-mode mode mode ':code) (incf index))
-                 ((and (char= (char text index) #\[) (emit-link))
-                  nil)
-                 ((eq mode ':strong)
-                  (if (and (marker-p "**") (closable-p))
-                      (progn (setf mode ':plain) (incf index 2))
-                      (emit)))
-                 ((eq mode ':emphasis)
-                  (if (and (char= (char text index) #\*) (closable-p))
-                      (progn (setf mode ':plain) (incf index))
-                      (emit)))
-                 ((eq mode ':plain)
-                  (if (and (char= (char text index) #\\)
-                           (< (1+ index) (length text))
-                           (markdown--escapable-p (char text (1+ index))))
-                      (progn
-                        (incf index)
-                        (emit))
-                      (cond
-                        ((and (marker-p "**")
-                              (markdown--inline-openable-p text index "**"))
-                         (setf mode ':strong) (incf index 2))
-                        ((and (char= (char text index) #\*)
-                              (not (marker-p "**"))
-                              (markdown--inline-openable-p text index "*"))
-                         (setf mode ':emphasis) (incf index))
-                        (t
-                         (emit))))))))
+            do (multiple-value-bind (end label url) (item-end index)
+                 (cond
+                   (url
+                    (emit-link label url)
+                    (setf index end))
+                   ((and end (char= (char text index) #\`))
+                    (incf index)
+                    (loop while (< index (1- end)) do (emit ':code))
+                    (setf index end))
+                   (end
+                    (incf index)
+                    (emit))
+                   ((char= (char text index) #\*)
+                    (emphasis-marker))
+                   (t
+                    (emit))))))
     (values (coerce rendered 'string) styles)))
 
 (-> markdown--style-span (t string) t)
@@ -332,7 +351,7 @@ style destination."
     ((widget-p style)
      (item-with-text style text))
     ((consp style)
-     (make-widget ':link text (list ':open-url (rest style))))
+     (make-widget (first style) text (list ':open-url (rest style))))
     (t
      (make-span style text))))
 
@@ -361,7 +380,8 @@ style destination."
 (defun markdown--inline-layout (renderer text &optional style-function)
   "Return inline text and character styles after role mapping and decoration."
   (multiple-value-bind (rendered styles)
-      (markdown--parse-inline text (markdown-renderer-link-destination-function renderer))
+      (markdown--parse-inline text
+                              :link-destination-function (markdown-renderer-link-destination-function renderer))
     (when style-function
       (map-into styles style-function styles))
     (let ((decorate (markdown-renderer-inline-decorator renderer)))
@@ -542,11 +562,9 @@ that compact form even though stricter Markdown dialects require three."
       (markdown--inline-layout
        renderer cell
        (when header-p
-         (let ((decorate      (markdown-renderer-inline-decorator renderer))
-               (link-function (markdown-renderer-link-destination-function renderer)))
+         (let ((decorate (markdown-renderer-inline-decorator renderer)))
            (lambda (style)
-             (if (or (and decorate (eq style ':code))
-                     (and (or decorate link-function) (consp style)))
+             (if (or (consp style) (and decorate (eq style ':code)))
                  style
                  ':strong)))))
     (let ((rows   nil)

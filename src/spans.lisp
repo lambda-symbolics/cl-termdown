@@ -232,9 +232,9 @@ A split widget retains its original action in both pieces."
 (defun render-spans (spans &key style-function)
   "Return sanitized presentation for SPANS, adding OSC 8 links when styled.
 
-Link widgets are wrapped with CLINEDI:ANSI-HYPERLINK after styling.  A style
-function should recognize the :LINK role and avoid adding a second hyperlink
-around its text."
+Link widgets are wrapped with CLINEDI:ANSI-HYPERLINK after styling. Skip
+automatic URL detection for :LINK, :LINK-STRONG, :LINK-EMPHASIS and :LINK-CODE
+in STYLE-FUNCTION to avoid nested hyperlinks."
   (with-output-to-string (stream)
     (dolist (item spans)
       (let* ((widget       (widget-p item))

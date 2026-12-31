@@ -399,8 +399,13 @@
                  "unmatched outer brackets stay literal before a valid inner label")
     (test-assert (and link (equal (widget-action link) '(:open-url "page(one)")))
                  "escaped brackets and nested parentheses keep the inner destination"))
-  (dolist (specification '(("**" :strong) ("*" :emphasis)))
-    (destructuring-bind (marker role) specification
+  (dolist (specification '(("**" :strong :link-strong) ("*" :emphasis :link-emphasis)))
+    (destructuring-bind (marker role link-role) specification
+      (let* ((source (format nil "[~Adocs~A](https://example.com/x)" marker marker))
+             (items  (termdown:markdown-inline-spans source)))
+        (test-assert (and (string= (spans-text items) "docs")
+                          (eq (termdown:item-role (first items)) link-role))
+                     "paired markers inside a link style the visible label"))
       (dolist (prefix '("" "1. " "- "))
         (let* ((source (format nil "~A~Abefore [docs](https://example.com/x) after~A"
                                prefix marker marker))
@@ -410,6 +415,7 @@
           (test-assert (search "before docs after" (spans-text row))
                        "emphasized links render their labels in paragraphs and lists")
           (test-assert (and link
+                            (eq (termdown:item-role link) link-role)
                             (equal (widget-action link)
                                    '(:open-url "https://example.com/x")))
                        "emphasized links retain their explicit destination")
@@ -425,6 +431,30 @@
             (test-assert (and (string= (spans-text row) expected)
                               (not (find-if #'widget-p row)))
                          "incomplete and code links inside emphasis render literally"))))))
+  (let ((items (termdown:markdown-inline-spans "**open [**bold**](url) [*a\\*](url)")))
+    (test-assert (equal (termdown:presentation-spans items)
+                        '((:plain . "**open ") (:link-strong . "bold") (:plain . " ") (:link . "*a*")))
+                 "markers inside labels and escaped stars cannot close unmatched emphasis"))
+  (let* ((calls    nil)
+         (renderer (markdown-renderer-create
+                    :link-destination-function
+                    (lambda (url) (push url calls) (concatenate 'string "file:///" url))))
+         (source   "[**a\\]b** and *c* `**d**` \\*e\\* [f](g) *h](guide.md)!")
+         (row      (first (markdown-render-line renderer source)))
+         (links    (remove-if-not #'widget-p row)))
+    (test-assert (equal (termdown:presentation-spans links)
+                        '((:link-strong . "a]b") (:link . " and ") (:link-emphasis . "c")
+                          (:link . " ") (:link-code . "**d**") (:link . " *e* [f](g) *h")))
+                 "inline labels respect escapes, code, nested brackets and unmatched markers")
+    (test-assert (and (equal calls '("guide.md"))
+                      (every (lambda (link) (equal (widget-action link) '(:open-url "file:///guide.md")))
+                             links))
+                 "all parts of a label share one transformed destination"))
+  (let* ((row  (first (markdown-render-line (markdown-renderer-create) "| [**doc**](url) | Title |")))
+         (link (find-if #'widget-p row)))
+    (test-assert (and link (eq (termdown:item-role link) ':link-strong)
+                      (equal (widget-action link) '(:open-url "url")))
+                 "a table header preserves formatted link widgets without renderer hooks"))
   (let* ((renderer (markdown-renderer-create
                     :link-destination-function
                     (lambda (destination) (concatenate 'string "https://example.com/" destination))))
@@ -477,9 +507,12 @@
     (test-assert (string= (spans-text (first (markdown-render-inline "[a [nested]](https://example.com)" 80)))
                           "a [nested]")
                  "nested link labels are parsed and unescaped")
-    (let ((rows (markdown-render-inline "[a long visible label](https://example.com)" 12)))
-      (test-assert (every (lambda (row) (<= (spans-width row) 12)) rows)
-                   "link wrapping uses visible label width"))
+    (let ((rows (markdown-render-inline "[**a long visible label**](https://example.com)" 12)))
+      (test-assert (and (equal (mapcar #'spans-text rows) '("a long" "visible" "label"))
+                        (loop for row in rows
+                              always (and (eq (termdown:item-role (first row)) ':link-strong)
+                                          (equal (widget-action (first row)) '(:open-url "https://example.com")))))
+                   "each wrapped line retains the label style and destination"))
     (let* ((row                    (first (markdown-render-inline "[unicode](https://例え.example/)" 80)))
            (*presentation-enabled* t)
            (styled                 (render-spans row :style-function
@@ -503,7 +536,7 @@
                           "A        B         C          D        "
                           "Long ordinary words, and punctuation! (Only prose.)    "
                           "abcdefghijklmnopqrstuvwxyz0123456789xyz  **late bold** `code`"
-                          "abcdefghijklmnopqrstuvwxyz0123456789 [late link](https://example.com)"
+                          "abcdefghijklmnopqrstuvwxyz0123456789 [**late** *link*](https://example.com)"
                           (format nil "Alphabet    ~C~%wide 猫 and emoji 👩‍💻~%| A | B |~%| --- | --- |" #\Return)
                           (format nil "```mermaid~%graph TD~%A-->B")
                           (format nil "```lisp~%(+ 1 2)~%```~%Ordinary prose after a fence  ")))
