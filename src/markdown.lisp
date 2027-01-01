@@ -47,7 +47,7 @@
     :initform      "```"
     :accessor      markdown-renderer-code-fence
     :type          string
-    :documentation "The backticks that opened the current code block.")
+    :documentation "The fence that opened the current code block.")
    (code-line-number
     :initform      1
     :accessor      markdown-renderer-code-line-number
@@ -409,17 +409,19 @@ with LABEL-P true so its delimiters are local and its brackets are literal."
 (-> markdown--fence-line-p (string) (values boolean string))
 (defun markdown--fence-line-p (line)
   "Return whether LINE is a code fence, plus its trimmed language tag."
-  (if (uiop:string-prefix-p "```" line)
-      (values t (string-trim " `" (subseq line 3)))
+  (if (or (uiop:string-prefix-p "```" line)
+          (uiop:string-prefix-p "~~~" line))
+      (values t (string-trim " `~" (subseq line 3)))
       (values nil "")))
 
 (-> markdown--closing-fence-p (markdown-renderer string) boolean)
 (defun markdown--closing-fence-p (renderer line)
   "Return true when LINE closes RENDERER's open code block."
-  (let ((fence (string-right-trim '(#\Space #\Tab #\Return) line)))
+  (let ((opening (markdown-renderer-code-fence renderer))
+        (fence   (string-right-trim '(#\Space #\Tab #\Return) line)))
     (and (markdown-renderer-code-open-p renderer)
-         (uiop:string-prefix-p (markdown-renderer-code-fence renderer) fence)
-         (every (lambda (character) (char= character #\`)) fence))))
+         (uiop:string-prefix-p opening fence)
+         (every (lambda (character) (char= character (char opening 0))) fence))))
 
 (-> markdown--fence-language (string) (option language))
 (defun markdown--fence-language (information)
@@ -951,7 +953,7 @@ source as an ordinary fenced code block."
        (markdown--reset-table renderer)
        (setf (markdown-renderer-code-open-p renderer) t
              (markdown-renderer-code-fence renderer)
-             (subseq line 0 (position #\` line :test-not #'char=))
+             (subseq line 0 (position (char line 0) line :test-not #'char=))
              (markdown-renderer-code-line-number renderer) 1
              (markdown-renderer-code-language renderer)
              (markdown--fence-language language)
